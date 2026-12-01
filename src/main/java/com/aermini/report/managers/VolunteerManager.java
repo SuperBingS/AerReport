@@ -65,6 +65,7 @@ public class VolunteerManager {
     public void enterPatrol(Player player) {
         UUID uuid = player.getUniqueId();
         patrolSet.add(uuid);
+        player.setMetadata("aerreport:patrol", new FixedMetadataValue(plugin, true));
         databaseManager.asyncRun(() -> {
             try {
                 plugin.getRedisManager().run(j -> j.hset(RedisKeys.player(uuid), "patrol", "1"));
@@ -154,7 +155,7 @@ public class VolunteerManager {
     }
 
     public void applyPatrol(Player patrolPlayer) {
-        if (patrolPlayer == null || !patrolPlayer.isOnline()) return;
+        if (patrolPlayer == null || !patrolPlayer.isOnline() || !patrolSet.contains(patrolPlayer.getUniqueId())) return;
         patrolPlayer.setGameMode(GameMode.SPECTATOR);
         patrolPlayer.setAllowFlight(true);
         patrolPlayer.setFlying(true);

@@ -3,6 +3,7 @@ package com.aermini.report.listeners;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
+import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -42,6 +43,7 @@ public class ChatListener implements Listener {
         Player player = event.getPlayer();
         if (!player.hasPermission("aerreport.staff.main")) return;
         if (plugin.getDatabaseManager().isVolunteerPatrol(player.getUniqueId())) {
+            player.setMetadata("aerreport:patrol", new FixedMetadataValue(plugin, true));
             event.setJoinMessage(null);
         }
     }
