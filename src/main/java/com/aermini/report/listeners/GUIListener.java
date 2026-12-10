@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -196,7 +197,7 @@ public class GUIListener implements Listener {
                 }
                 String chatMessages = "";
                 if (reason.getType().equals("chat")) {
-                    chatMessages = plugin.getChatManager().getRecentMessages(reportedId, localTarget);
+                    chatMessages = plugin.getChatManager().getRecentMessages(reportedId);
                 }
                 int reportId = reportManager.createReport(snapshot, reason.getId(), reason.getName(),
                         reason.getType(), chatMessages);
@@ -326,6 +327,8 @@ public class GUIListener implements Listener {
             player.closeInventory();
             return;
         }
+        if ((clickType == ClickType.SHIFT_LEFT || clickType == ClickType.SHIFT_RIGHT)
+                && guiManager.turnEvidencePage(player, slot, item, clickType == ClickType.SHIFT_LEFT, record)) return;
         if (isInSlot(item, menuConfig, "close")) {
             player.closeInventory();
             return;
@@ -336,10 +339,14 @@ public class GUIListener implements Listener {
             return;
         }
         if (isClickInSlot(slot, menuConfig, "cancel")) {
+            if (record.getId() <= 0) {
+                player.closeInventory();
+                return;
+            }
             // 合并举报后, 直接把当前合并组(同 reported+type)判定为虚假举报
             final String staffUuid = player.getUniqueId().toString();
             final String staffName = player.getName();
-            reportManager.claimForFake(record.getId(), record.getReportedUuid(), record.getReportType(), staffUuid, staffName, claimed -> {
+            reportManager.claimForFake(record, staffUuid, staffName, claimed -> {
                 if (!claimed) {
                     player.sendMessage(configManager.getMessage("gui.report-already-processed"));
                     return;
@@ -494,7 +501,6 @@ public class GUIListener implements Listener {
                 false,
                 () -> {
                     if (!player.isOnline()) return;
-                    plugin.getBungeeManager().sendServerInvite(player.getUniqueId(), UUID.fromString(targetUuid), server);
                     plugin.getBungeeManager().sendToServer(player, server);
                 }
         );
@@ -538,14 +544,15 @@ public class GUIListener implements Listener {
             }
             final String staffUuid = player.getUniqueId().toString();
             final String staffName = player.getName();
-            reportManager.claimForProcess(record.getId(), record.getReportedUuid(), record.getReportType(), staffUuid, staffName, claimed -> {
-                if (!claimed) {
-                    player.sendMessage(configManager.getMessage("gui.report-already-processed"));
-                    guiManager.openPanelGUI(player, 1);
+            final boolean directPunishment = record.getId() <= 0;
+            IntConsumer afterClaim = reportId -> {
+                if (reportId <= 0) {
+                    player.sendMessage(configManager.getMessage(directPunishment ? "gui.process-fail" : "gui.report-already-processed"));
+                    if (!directPunishment) guiManager.openPanelGUI(player, 1);
                     return;
                 }
                 if (!player.isOnline() || !player.hasPermission("aerreport.staff.main")) {
-                    reportManager.releaseProcessClaim(record.getId(), staffUuid);
+                    releasePunishment(reportId, staffUuid, directPunishment);
                     return;
                 }
                 boolean executed = false;
@@ -561,17 +568,17 @@ public class GUIListener implements Listener {
                     plugin.getLogger().warning("处理举报时执行处罚失败 -> " + e.getMessage());
                 }
                 if (!executed) {
-                    reportManager.releaseProcessClaim(record.getId(), staffUuid);
+                    releasePunishment(reportId, staffUuid, directPunishment);
                     player.sendMessage(configManager.getMessage("gui.process-fail"));
                     return;
                 }
-                reportManager.finishProcess(record.getId(), staffUuid, staffName, reasonId, reasonName, ok -> {
+                reportManager.finishProcess(reportId, staffUuid, staffName, reasonId, reasonName, ok -> {
                     if (!ok) {
                         player.sendMessage(configManager.getMessage("gui.process-fail"));
                         return;
                     }
                     Map<String, String> placeholders = new HashMap<>();
-                    placeholders.put("reportID", String.valueOf(record.getId()));
+                    placeholders.put("reportID", String.valueOf(reportId));
                     placeholders.put("realReason", reasonName);
                     player.sendMessage(configManager.getMessage("process", placeholders));
                     plugin.getVolunteerManager().restoreAfterProcess(player);
@@ -584,8 +591,21 @@ public class GUIListener implements Listener {
                         }
                     });
                 });
-            });
+            };
+            if (directPunishment) {
+                if (!selectedReasons.remove(player.getUniqueId(), reasonId)) return;
+                player.closeInventory();
+                reportManager.claimDirectPunishment(record, afterClaim);
+            } else {
+                reportManager.claimForProcess(record, staffUuid, staffName,
+                        claimed -> afterClaim.accept(claimed ? record.getId() : -1));
+            }
         }
+    }
+
+    private void releasePunishment(int reportId, String staffUuid, boolean directPunishment) {
+        if (directPunishment) reportManager.discardDirectPunishment(reportId, staffUuid);
+        else reportManager.releaseProcessClaim(reportId, staffUuid);
     }
 
     private boolean executePunish(ReportRecord record, ReasonConfig reason) {

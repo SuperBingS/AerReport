@@ -20,7 +20,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,7 +28,7 @@ import java.util.function.Consumer;
 
 public class PlayerDataManager {
     private final AerReport plugin;
-    private final Map<UUID, Object> pendingTargetLookups = new HashMap<>();
+    private final Map<UUID, Object> pendingMenuRequests = new ConcurrentHashMap<>();
     private Map<String, Long> playerJoinTimes = new ConcurrentHashMap<>();
     private Map<UUID, List<Consumer<String>>> serverCallbacks = new ConcurrentHashMap<>();
 
@@ -51,7 +50,17 @@ public class PlayerDataManager {
     }
 
     public void cancelTargetLookup(UUID viewerId) {
-        pendingTargetLookups.remove(viewerId);
+        pendingMenuRequests.remove(viewerId);
+    }
+
+    public Object beginMenuRequest(UUID viewerId) {
+        Object request = new Object();
+        pendingMenuRequests.put(viewerId, request);
+        return request;
+    }
+
+    public boolean finishMenuRequest(UUID viewerId, Object request) {
+        return pendingMenuRequests.remove(viewerId, request);
     }
 
     public void resolveTarget(Player viewer, String name, Consumer<PlayerInfo> onFound) {
@@ -66,8 +75,7 @@ public class PlayerDataManager {
             return;
         }
 
-        Object request = new Object();
-        pendingTargetLookups.put(viewerId, request);
+        Object request = beginMenuRequest(viewerId);
         plugin.getDatabaseManager().asyncRun(() -> {
             PlayerInfo result = null;
             String message = "common.target-not-found";
@@ -81,7 +89,7 @@ public class PlayerDataManager {
             String error = message;
             if (!plugin.isEnabled()) return;
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!pendingTargetLookups.remove(viewerId, request) || !viewer.isOnline()) return;
+                if (!finishMenuRequest(viewerId, request) || !viewer.isOnline()) return;
                 if (target == null) viewer.sendMessage(plugin.getConfigManager().getMessage(error));
                 else onFound.accept(target);
             });
