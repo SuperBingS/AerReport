@@ -55,7 +55,11 @@ public class ChatManager {
     }
 
     public String getRecentMessages(UUID uuid) {
-        List<String> messages = recentMessages.get(uuid);
+        return getRecentMessages(uuid, true);
+    }
+
+    public String getRecentMessages(UUID uuid, boolean useLocalCache) {
+        List<String> messages = useLocalCache ? recentMessages.get(uuid) : null;
         if (messages == null || messages.isEmpty()) messages=getRecentMessagesFromDB(uuid);
         if (messages.isEmpty()) return "";
         return String.join("\n", messages);

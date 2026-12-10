@@ -28,6 +28,7 @@ import com.aermini.report.managers.ConfigManager.MenuConfig;
 import com.aermini.report.managers.ConfigManager.ReasonConfig;
 import com.aermini.report.managers.ReportManager;
 import com.aermini.report.models.ReportRecord;
+import com.aermini.report.models.PlayerInfo;
 import com.aermini.report.utils.GUIUtils;
 
 import net.md_5.bungee.api.chat.ClickEvent;
@@ -91,6 +92,12 @@ public class GUIListener implements Listener {
         if (inv == null) return;
         ItemStack item = event.getCurrentItem();
         if (item == null || item.getType() == Material.AIR) return;
+        if ((title.equals("选择玩家处罚") || title.startsWith("处罚玩家 ") || title.startsWith("是否确定 处罚 "))
+                && !player.hasPermission("aerreport.staff.main")) {
+            player.closeInventory();
+            player.sendMessage(configManager.getMessage("common.no-permission"));
+            return;
+        }
         if (title.equals(configManager.getMenuConfig("reports").getTitle())) {
             handleReportsClick(player, item, event.getClick(), event.getRawSlot());
             return;
@@ -165,44 +172,51 @@ public class GUIListener implements Listener {
         String reasonName = ChatColor.stripColor(item.getItemMeta().getDisplayName());
         ReasonConfig reason = findReasonByName(reasonName);
         if (reason != null) {
-            String reportedName = guiManager.getSelectedPlayer(player);
+            PlayerInfo target = guiManager.takeReportTarget(player);
             player.closeInventory();
-            if (reportedName == null) return;
-            Player reported = Bukkit.getPlayerExact(reportedName);
-            if (reported == null) return;
-            UUID reportedId = reported.getUniqueId();
+            if (target == null) return;
+            UUID reporterId = player.getUniqueId();
+            UUID reportedId = UUID.fromString(target.getUuid());
+            String reportedName = target.getName();
+            ReportRecord snapshot = reportManager.captureReport(player, reportedId, reportedName);
+            boolean localTarget = snapshot.getReportedWorld() != null;
             plugin.getDatabaseManager().asyncRun(() -> {
-                if (reportManager.isInCooldownGlobal(player.getUniqueId())) {
+                if (reportManager.isInCooldownGlobal(reporterId)) {
                     Bukkit.getScheduler().runTask(plugin, () -> {
                         if (player.isOnline()) player.sendMessage(configManager.getMessage("cooldown"));
                     });
                     return;
                 }
-                if (!reportManager.canReport(player.getUniqueId().toString(), reportedId.toString())) {
-                    Map<String, String> placeholders = new HashMap<>();
-                    placeholders.put("player", reportedName);
-                    player.sendMessage(configManager.getMessage("max-repeat", placeholders));
+                if (!reportManager.canReport(snapshot.getReporterUuid(), snapshot.getReportedUuid())) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (player.isOnline()) player.sendMessage(configManager.getMessage("max-repeat",
+                                java.util.Collections.singletonMap("player", reportedName)));
+                    });
                     return;
                 }
                 String chatMessages = "";
-                if (reason.getType().equals("chat")) chatMessages=plugin.getChatManager().getRecentMessages(reportedId);
-                int reportId = reportManager.createReport(player, 
-                        reportedId.toString(), 
-                        reportedName, 
-                        reason.getId(), 
-                        reason.getName(), 
-                        reason.getType(), 
-                        chatMessages);
+                if (reason.getType().equals("chat")) {
+                    chatMessages = plugin.getChatManager().getRecentMessages(reportedId, localTarget);
+                }
+                int reportId = reportManager.createReport(snapshot, reason.getId(), reason.getName(),
+                        reason.getType(), chatMessages);
                 if (reportId > 0) {
-                    reportManager.setCooldown(player.getUniqueId());
-                    reportManager.incrementReportCount(player.getUniqueId(), player.getName());
+                    reportManager.setCooldown(reporterId);
+                    reportManager.incrementReportCount(reporterId, snapshot.getReporterName());
                     reportManager.incrementReportedCount(reportedId, reportedName);
-                    Map<String, String> placeholders = new HashMap<>();
-                    placeholders.put("player", reportedName);
-                    placeholders.put("reportID", String.valueOf(reportId));
-                    player.sendMessage(configManager.getMessage("report", placeholders));
-                    Bukkit.getScheduler().runTask(plugin, () -> 
-                            notifyStaff(reportedName, reason.getName(), plugin.getServerName(), reportId));
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (player.isOnline()) {
+                            Map<String, String> placeholders = new HashMap<>();
+                            placeholders.put("player", reportedName);
+                            placeholders.put("reportID", String.valueOf(reportId));
+                            player.sendMessage(configManager.getMessage("report", placeholders));
+                        }
+                        notifyStaff(reportedName, reason.getName(), localTarget ? snapshot.getServer() : "位置未知", reportId);
+                    });
+                } else {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (player.isOnline()) player.sendMessage(configManager.getMessage("common.unknown-error"));
+                    });
                 }
             });
         }
@@ -231,37 +245,7 @@ public class GUIListener implements Listener {
             if (meta != null && meta.getDisplayName() != null) {
                 String displayName = ChatColor.stripColor(meta.getDisplayName());
                 if (displayName != null && !displayName.isEmpty()) {
-                    Player target = Bukkit.getPlayerExact(displayName);
-                    if (target == null) {
-                        player.sendMessage(configManager.getMessage("player_offline"));
-                        return;
-                    }
-                    UUID targetId = target.getUniqueId();
-                    String targetName = target.getName();
-                    if (!guiManager.startOpening(player.getUniqueId())) return;
-                    plugin.getDatabaseManager().asyncRun(() -> {
-                        try {
-                            ReportRecord existingReport = reportManager.getPendingReportByReported(targetId.toString());
-                            if (existingReport != null) {
-                                guiManager.openAdminGUI(player, existingReport);
-                                return;
-                            }
-                            String chatMessages = plugin.getChatManager().getRecentMessages(targetId);
-                            int reportId = reportManager.createReport(player, 
-                                    targetId.toString(), 
-                                    targetName, 
-                                    "volunteer", 
-                                    "志愿者直接处罚", 
-                                    "other", 
-                                    chatMessages);
-                            if (reportId > 0) {
-                                ReportRecord record = reportManager.getReport(reportId);
-                                if (record != null) guiManager.openAdminGUI(player, record);
-                            }
-                        } finally {
-                            guiManager.finishOpening(player.getUniqueId());
-                        }
-                    });
+                    guiManager.openPunishTarget(player, displayName);
                 }
             }
         }
@@ -529,11 +513,11 @@ public class GUIListener implements Listener {
         // ban365/ban3650 走特殊封禁命令, 不走 reasons 配置
         boolean isBan365 = "ban365".equals(reasonId);
         boolean isBan3650 = "ban3650".equals(reasonId);
+        ReasonConfig reason = configManager.getReason(reasonId);
         String reasonName;
         if (isBan365) reasonName = "封禁365天";
         else if (isBan3650) reasonName = "封禁3650天";
         else {
-            ReasonConfig reason = configManager.getReason(reasonId);
             if (reason == null) {
                 player.sendMessage(configManager.getMessage("gui.reason-config-error"));
                 player.closeInventory();
@@ -546,6 +530,12 @@ public class GUIListener implements Listener {
             return;
         }
         if (isClickInSlot(slot, menuConfig, "confirm")) {
+            if (!isBan365 && !isBan3650 && !reason.getPunish().isEmpty()
+                    && Bukkit.getPlayer(UUID.fromString(record.getReportedUuid())) == null
+                    && reason.getPunish().stream().noneMatch(command -> command.startsWith("[CONSOLE] "))) {
+                player.sendMessage(configManager.getMessage("gui.punish-needs-local-player"));
+                return;
+            }
             final String staffUuid = player.getUniqueId().toString();
             final String staffName = player.getName();
             reportManager.claimForProcess(record.getId(), record.getReportedUuid(), record.getReportType(), staffUuid, staffName, claimed -> {
@@ -554,17 +544,24 @@ public class GUIListener implements Listener {
                     guiManager.openPanelGUI(player, 1);
                     return;
                 }
+                if (!player.isOnline() || !player.hasPermission("aerreport.staff.main")) {
+                    reportManager.releaseProcessClaim(record.getId(), staffUuid);
+                    return;
+                }
+                boolean executed = false;
                 try {
                     if (isBan365) {
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ban " + record.getReportedName() + " 365d volunteer:behaviour");
+                        executed = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ban " + record.getReportedName() + " 365d volunteer:behaviour");
                     } else if (isBan3650) {
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ban " + record.getReportedName() + " 3650d volunteer:behaviour");
+                        executed = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "ban " + record.getReportedName() + " 3650d volunteer:behaviour");
                     } else {
-                        ReasonConfig reason = configManager.getReason(reasonId);
-                        executePunish(record.getReportedName(), reason);
+                        executed = executePunish(record, reason);
                     }
                 } catch (Exception e) {
                     plugin.getLogger().warning("处理举报时执行处罚失败 -> " + e.getMessage());
+                }
+                if (!executed) {
+                    reportManager.releaseProcessClaim(record.getId(), staffUuid);
                     player.sendMessage(configManager.getMessage("gui.process-fail"));
                     return;
                 }
@@ -591,38 +588,42 @@ public class GUIListener implements Listener {
         }
     }
 
-    private void executePunish(String reportedName, ReasonConfig reason) {
-        Player reported = Bukkit.getPlayerExact(reportedName);
+    private boolean executePunish(ReportRecord record, ReasonConfig reason) {
+        if (reason.getPunish().isEmpty()) return true;
+        Player reported = Bukkit.getPlayer(UUID.fromString(record.getReportedUuid()));
+        boolean executed = false;
         for (String cmd : reason.getPunish()) {
-            cmd = cmd.replace("{reported}", reportedName);
+            cmd = cmd.replace("{reported}", record.getReportedName());
             try {
                 if (cmd.startsWith("[CONSOLE] ")) {
                     String command = cmd.substring("[CONSOLE] ".length());
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+                    executed |= Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
                 } else if (cmd.startsWith("[COMMAND] ")) {
                     if (reported == null || !reported.isOnline()) continue;
                     String command = cmd.substring("[COMMAND] ".length());
                     boolean wasOp = reported.isOp();
                     try {
                         reported.setOp(true);
-                        reported.performCommand(command);
+                        executed |= reported.performCommand(command);
                     } finally {
                         reported.setOp(wasOp);
                     }
                 } else if (cmd.startsWith("[CMD] ")) {
                     if (reported == null || !reported.isOnline()) continue;
                     String command = cmd.substring("[CMD] ".length());
-                    reported.performCommand(command);
+                    executed |= reported.performCommand(command);
                 } else if (cmd.startsWith("[MESSAGE] ")) {
                     if (reported != null && reported.isOnline()) {
                         reported.sendMessage(ChatColor.translateAlternateColorCodes('&', 
                                 cmd.substring("[MESSAGE] ".length())));
+                        executed = true;
                     }
                 }
             } catch (Exception e) {
                 plugin.getLogger().warning("执行处罚命令失败 -> " + cmd + " : " + e.getMessage());
             }
         }
+        return executed;
     }
 
     private void notifyStaff(String reportedName, String reason, String server, int reportId) {

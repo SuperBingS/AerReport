@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 import org.bukkit.Bukkit;
@@ -104,35 +105,64 @@ public class ReportManager {
         return currentCount < maxRepeat;
     }
 
-    public int createReport(Player reporter, String reportedUuid, String reportedName, 
-                           String reasonId, String reasonName, String reportType, 
-                           String chatMessages) {
-        String server = plugin.getServerName();
-        String reporterUuid = reporter.getUniqueId().toString();
-        String reporterName = reporter.getName();
+    public int createReport(Player reporter, String reportedUuid, String reportedName,
+                            String reasonId, String reasonName, String reportType, String chatMessages) {
+        UUID targetId = UUID.fromString(reportedUuid);
+        ReportRecord record;
+        if (Bukkit.isPrimaryThread()) {
+            record = captureReport(reporter, targetId, reportedName);
+        } else {
+            try {
+                record = Bukkit.getScheduler().callSyncMethod(plugin,
+                        () -> captureReport(reporter, targetId, reportedName)).get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return -1;
+            } catch (ExecutionException e) {
+                plugin.getLogger().severe("采集举报位置失败 -> " + e.getCause());
+                return -1;
+            }
+        }
+        return createReport(record, reasonId, reasonName, reportType, chatMessages);
+    }
+
+    public ReportRecord captureReport(Player reporter, UUID reportedId, String reportedName) {
+        ReportRecord record = new ReportRecord();
+        record.setServer(plugin.getServerName());
+        record.setReporterUuid(reporter.getUniqueId().toString());
+        record.setReporterName(reporter.getName());
+        record.setReportedUuid(reportedId.toString());
+        record.setReportedName(reportedName);
+        record.setReportTime(System.currentTimeMillis());
         Location loc = reporter.getLocation();
-        long reportTime = System.currentTimeMillis();
-        
-        double reportedX = 0, reportedY = 0, reportedZ = 0;
-        String reportedWorld = null;
-        Player reportedPlayer = plugin.getServer().getPlayer(reportedName);
+        record.setServerX(loc.getX());
+        record.setServerY(loc.getY());
+        record.setServerZ(loc.getZ());
+        record.setServerWorld(loc.getWorld().getName());
+        Player reportedPlayer = plugin.getServer().getPlayer(reportedId);
         if (reportedPlayer != null && reportedPlayer.isOnline()) {
             Location reportedLoc = reportedPlayer.getLocation();
-            reportedX = reportedLoc.getX();
-            reportedY = reportedLoc.getY();
-            reportedZ = reportedLoc.getZ();
-            reportedWorld = reportedLoc.getWorld().getName();
+            record.setReportedX(reportedLoc.getX());
+            record.setReportedY(reportedLoc.getY());
+            record.setReportedZ(reportedLoc.getZ());
+            record.setReportedWorld(reportedLoc.getWorld().getName());
         }
-        
+        return record;
+    }
+
+    public int createReport(ReportRecord record, String reasonId, String reasonName, String reportType,
+                            String chatMessages) {
         String sql = "INSERT INTO " + db.getTablePrefix() + "reports " +
                 "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
                 "report_type, report_time, server_x, server_y, server_z, server_world, " +
                 "reported_x, reported_y, reported_z, reported_world, chat_messages, status) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')";
         try {
-            return db.insertAndGetId(sql, server, reporterUuid, reporterName, reportedUuid, reportedName,
-                    reasonId, reasonName, reportType, reportTime, loc.getX(), loc.getY(), loc.getZ(),
-                    loc.getWorld().getName(), reportedX, reportedY, reportedZ, reportedWorld, chatMessages);
+            return db.insertAndGetId(sql, record.getServer(), record.getReporterUuid(), record.getReporterName(),
+                    record.getReportedUuid(), record.getReportedName(), reasonId, reasonName, reportType,
+                    record.getReportTime(), record.getServerX(), record.getServerY(), record.getServerZ(),
+                    record.getServerWorld(), record.getReportedX(), record.getReportedY(), record.getReportedZ(),
+                    record.getReportedWorld(), chatMessages);
         } catch (SQLException e) {
             plugin.getLogger().severe("创建举报失败 -> " + e.getMessage());
             e.printStackTrace();
